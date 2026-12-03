@@ -1,6 +1,7 @@
 //src/configReader.js
 import { GoogleSpreadsheet } from 'google-spreadsheet';
 import { JWT } from 'google-auth-library';
+import { ErrorDefinitivo } from './reintentos.js';
 
 const getGoogleAuthClient = () => {
     return new JWT({
@@ -24,7 +25,7 @@ export async function getConfig() {
     const sheet = doc.sheetsByTitle['Configuracion'];
     
     if (!sheet) {
-        throw new Error('La hoja "Configuracion" no existe.');
+        throw new ErrorDefinitivo('La hoja "Configuracion" no existe.');
     }
 
     const rows = await sheet.getRows();

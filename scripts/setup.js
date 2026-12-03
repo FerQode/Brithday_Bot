@@ -6,6 +6,7 @@ import fs from 'fs/promises';
 import { existsSync } from 'fs';
 import { connectToWhatsApp, disconnectWhatsApp } from '../src/whatsappSender.js';
 import { encryptAuthState } from '../src/authManager.js';
+import { guardarEstado } from '../src/estadoSesion.js';
 import pino from 'pino';
 
 const logger = pino({ level: 'info' });
@@ -24,6 +25,37 @@ function promptUser(question) {
     });
 }
 
+/**
+ * Espera a que WhatsApp termine de entregar las claves de la sesión recién
+ * vinculada: se da por terminado cuando pasan 8 segundos sin novedades
+ * (o 45 segundos en total, lo que ocurra primero).
+ */
+function esperarSincronizacion(sock) {
+    return new Promise((resolve) => {
+        let terminado = false;
+        let calma;
+        const terminar = (mensaje) => {
+            if (terminado) return;
+            terminado = true;
+            clearTimeout(calma);
+            clearTimeout(tope);
+            logger.info(mensaje);
+            resolve();
+        };
+        const reiniciarCalma = () => {
+            clearTimeout(calma);
+            calma = setTimeout(() => terminar('✅ Credenciales sincronizadas correctamente.'), 8_000);
+        };
+        const tope = setTimeout(() => terminar('⏩ Tiempo de espera agotado. Continuando con el estado actual...'), 45_000);
+
+        // Baileys NO tiene sock.ev.once() — usamos sock.ev.on() con un flag.
+        sock.ev.on('creds.update', () => {
+            if (!terminado) reiniciarCalma();
+        });
+        reiniciarCalma();
+    });
+}
+
 async function setup() {
     console.log('\n╔══════════════════════════════════════════════════╗');
     console.log('║         🎂  Birthday Bot — Setup Inicial         ║');
@@ -31,7 +63,7 @@ async function setup() {
     console.log('📌 Instrucciones:');
     console.log('   1. Cuando aparezca el QR, abre WhatsApp en tu celular.');
     console.log('   2. Ve a: Configuración → Dispositivos vinculados → Vincular un dispositivo.');
-    console.log('   3. Escanea el código QR. Tienes 120 segundos.\n');
+    console.log('   3. Escanea el código QR. Tienes 3 minutos (el QR se renueva solo).\n');
 
     // ── Validar AUTH_ENCRYPTION_KEY ─────────────────────────────────
     if (!process.env.AUTH_ENCRYPTION_KEY) {
@@ -47,7 +79,7 @@ async function setup() {
 
     // ── Limpiar sesión anterior ANTES de conectar ────────────────────
     // El setup siempre crea una sesión NUEVA desde cero.
-    // Archivos de sesiones previas o corruptas causan el error 405.
+    // Archivos de sesiones previas o corruptas impiden vincular.
     if (existsSync(AUTH_DIR)) {
         logger.info('🧹 Limpiando sesión anterior en auth_info_baileys/...');
         await fs.rm(AUTH_DIR, { recursive: true, force: true });
@@ -57,59 +89,50 @@ async function setup() {
     }
 
     let sock;
+    let exitCode = 0;
     try {
         logger.info('🔗 Iniciando conexión con WhatsApp...\n');
-        sock = await connectToWhatsApp();
+        sock = await connectToWhatsApp({ permitirQr: true });
 
-        // Esperar a que las credenciales se sincronicen completamente.
-        // Baileys v6 NO tiene sock.ev.once() — usamos sock.ev.on() con un flag
-        // para asegurarnos de que el resolve solo se llame una vez.
-        logger.info('⏳ Esperando sincronización de credenciales (máximo 15 segundos)...');
-        await new Promise(resolve => {
-            let resolved = false;
+        logger.info('⏳ Esperando sincronización de credenciales (máximo 45 segundos)...');
+        await esperarSincronizacion(sock);
 
-            sock.ev.on('creds.update', () => {
-                if (resolved) return;
-                resolved = true;
-                logger.info('✅ Credenciales sincronizadas correctamente.');
-                resolve();
-            });
-
-            // Fallback: si no hay update en 15 seg, continuar con lo que haya
-            setTimeout(() => {
-                if (resolved) return;
-                resolved = true;
-                logger.info('⏩ Tiempo de espera agotado. Continuando con el estado actual...');
-                resolve();
-            }, 15_000);
-        });
+        // Cerrar la conexión ANTES de cifrar, para que no cambie ningún archivo a medias.
+        await disconnectWhatsApp(sock);
+        sock = null;
 
         // Encriptar el estado de sesión para subirlo al repositorio de forma segura
         logger.info('🔒 Encriptando sesión de WhatsApp...');
         await encryptAuthState();
+        // Anotar que la sesión se acaba de comprobar: el bot no necesita volver a
+        // conectarse hasta la próxima verificación periódica o el próximo cumpleaños.
+        await guardarEstado({ resultado: 'ok', ultimaVerificacionOk: new Date().toISOString() });
 
         console.log('\n╔══════════════════════════════════════════════════╗');
         console.log('║         ✅  Setup completado con éxito           ║');
         console.log('╚══════════════════════════════════════════════════╝');
-        console.log('\n📁 Archivo generado: auth_info/auth.enc');
+        console.log('\n📁 Archivos generados: auth_info/auth.enc y auth_info/status.json');
         console.log('📤 Próximos pasos:');
-        console.log('   1. Haz commit del archivo auth_info/auth.enc');
-        console.log('   2. Configura los GitHub Secrets (ver docs/SETUP.md)');
-        console.log('   3. Haz push al repositorio\n');
+        console.log('   1. git add auth_info');
+        console.log('   2. git commit -m "Nueva sesión de WhatsApp"');
+        console.log('   3. git push');
+        console.log('   (La primera vez: configura también los GitHub Secrets, ver docs/SETUP.md)\n');
+        console.log('⚠️  No ejecutes "npm start" en tu PC después de esto: la sesión que vale');
+        console.log('   es la que queda en GitHub. Para probar en local usa "npm run simulacro".\n');
 
     } catch (err) {
         console.log('\n╔══════════════════════════════════════════════════╗');
         console.log('║             ❌  Error en el Setup                ║');
         console.log('╚══════════════════════════════════════════════════╝');
         logger.error(`\n${err.message}\n`);
-        process.exit(1);
+        exitCode = 1;
     } finally {
         if (sock) {
             await disconnectWhatsApp(sock);
         }
     }
 
-    process.exit(0);
+    process.exit(exitCode);
 }
 
 setup();

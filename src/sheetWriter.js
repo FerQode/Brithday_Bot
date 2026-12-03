@@ -1,6 +1,8 @@
 //src/sheetWriter.js
 import { GoogleSpreadsheet } from 'google-spreadsheet';
 import { JWT } from 'google-auth-library';
+import { ErrorDefinitivo } from './reintentos.js';
+import { enEcuador, fechaLegibleEcuador } from './horaEcuador.js';
 
 const getGoogleAuthClient = () => {
     return new JWT({
@@ -11,29 +13,6 @@ const getGoogleAuthClient = () => {
         ],
     });
 };
-
-const pad = (n) => String(n).padStart(2, '0');
-
-/**
- * Devuelve la fecha y hora actual en Ecuador (UTC-5) con formato YYYY-MM-DD HH:mm:ss.
- * El filtro anti-duplicados en sheetReader compara solo los primeros 10 caracteres
- * (YYYY-MM-DD), por lo que la hora no afecta la detección de duplicados.
- */
-function getFechaHoyEcuador() {
-    const now = new Date();
-    const utcTime = now.getTime() + (now.getTimezoneOffset() * 60000);
-    const ecuadorTime = new Date(utcTime - (3600000 * 5)); // UTC-5
-
-    const dia     = pad(ecuadorTime.getDate());
-    const mes     = pad(ecuadorTime.getMonth() + 1);
-    const anio    = ecuadorTime.getFullYear();
-    const hora    = pad(ecuadorTime.getHours());
-    const minuto  = pad(ecuadorTime.getMinutes());
-    const segundo = pad(ecuadorTime.getSeconds());
-
-    // Formato: 2026-04-28 09:41:05
-    return `${anio}-${mes}-${dia} ${hora}:${minuto}:${segundo}`;
-}
 
 /**
  * Agrega una fila de registro en la hoja 'Historial_Envios'.
@@ -47,18 +26,12 @@ export async function writeLog(logData) {
     const sheet = doc.sheetsByTitle['Historial_Envios'];
 
     if (!sheet) {
-        throw new Error('La hoja "Historial_Envios" no existe.');
+        throw new ErrorDefinitivo('La hoja "Historial_Envios" no existe.');
     }
 
-    // Fecha/hora legible en formato Ecuador para la columna Fecha_Envio
-    const now = new Date();
-    const utcTime = now.getTime() + (now.getTimezoneOffset() * 60000);
-    const ecuadorTime = new Date(utcTime - (3600000 * 5)); // UTC-5
-
-    const formattedDate = ecuadorTime.toLocaleString('es-EC', { timeZone: 'UTC' });
-
     await sheet.addRow({
-        Fecha_Envio:      formattedDate,
+        // Fecha/hora legible en hora de Ecuador para la columna Fecha_Envio
+        Fecha_Envio:      fechaLegibleEcuador(),
         Nombre_Completo:  logData.Nombre_Completo,
         Telefono_Destino: logData.Telefono_Destino,
         Tipo_Contacto:    logData.Tipo_Contacto,
@@ -70,19 +43,33 @@ export async function writeLog(logData) {
 }
 
 /**
- * Marca un contacto como "ya enviado hoy" escribiendo la fecha de Ecuador
- * (formato YYYY-MM-DD) en la columna Fecha_Ultimo_Envio de su fila.
+ * Marca un contacto como "ya atendido hoy" escribiendo la fecha y hora de Ecuador
+ * (formato YYYY-MM-DD HH:mm:ss) en la columna Fecha_Ultimo_Envio de su fila.
  *
- * Esto es el mecanismo anti-duplicados: si el bot corre 2 veces el mismo día,
- * la segunda ejecución salta a este contacto porque Fecha_Ultimo_Envio === fechaHoy.
+ * Es el mecanismo anti-duplicados: el bot corre varias veces al día y cada
+ * ejecución salta a quien ya tenga la fecha de hoy en esa columna
+ * (el lector compara solo los 10 primeros caracteres, YYYY-MM-DD).
  *
  * @param {Object} rowRef - Referencia directa a la fila de Google Sheets
  *                          (el objeto `row` devuelto por sheet.getRows()).
- * @throws {Error} Si la escritura en Sheets falla — el caller debe manejar esto
- *                 con try/catch y NO abortar el flujo principal.
+ * @returns {Promise<string>} El valor escrito.
  */
 export async function markAsSent(rowRef) {
-    const fechaHoy = getFechaHoyEcuador();
-    rowRef.set('Fecha_Ultimo_Envio', fechaHoy);
+    const marca = enEcuador().fechaHora;
+    rowRef.set('Fecha_Ultimo_Envio', marca);
+    await rowRef.save();
+    return marca;
+}
+
+/**
+ * Deshace markAsSent: devuelve Fecha_Ultimo_Envio al valor que tenía.
+ * Se usa cuando el envío falla después de haber reservado el turno,
+ * para que la siguiente ejecución del día lo vuelva a intentar.
+ *
+ * @param {Object} rowRef
+ * @param {string} valorAnterior
+ */
+export async function unmarkAsSent(rowRef, valorAnterior = '') {
+    rowRef.set('Fecha_Ultimo_Envio', valorAnterior);
     await rowRef.save();
 }

@@ -2,39 +2,59 @@
 name: 🎂 Birthday Bot — Envío Diario
 
 on:
-  # Temporal: 11:05 AM Ecuador (UTC-5) = 16:05 UTC para test
-  # (Evitamos el minuto 0 para que GitHub Actions no se retrase por tráfico)
+  # GitHub NO garantiza la hora de un cron: puede retrasarlo horas o saltárselo.
+  # Con una sola ejecución diaria, en 2026 el bot llegó a correr a la 1:33 de la
+  # madrugada y dos días no corrió. Por eso hay varias ejecuciones al día:
+  #   - la primera que cae dentro del horario permitido (07:00–21:00 Ecuador) envía;
+  #   - las demás ven la marca en la hoja y no repiten nada.
+  # Horas en UTC (Ecuador = UTC-5). Se evita el minuto 0, que es el más saturado.
   schedule:
-    - cron: '5 16 * * *'
+    - cron: '17 13 * * *'   # 08:17 Ecuador
+    - cron: '17 15 * * *'   # 10:17
+    - cron: '17 17 * * *'   # 12:17
+    - cron: '17 20 * * *'   # 15:17
+    - cron: '17 23 * * *'   # 18:17
 
-  # Permite ejecución manual desde GitHub → Actions → Run workflow
+  # Ejecución manual desde GitHub → Actions → Run workflow.
+  # Siempre comprueba la sesión de WhatsApp, haya o no cumpleaños.
   workflow_dispatch:
+    inputs:
+      simulacro:
+        description: 'Simulacro: lee la hoja y dice qué haría, sin conectar a WhatsApp ni escribir nada'
+        type: boolean
+        default: false
+
+# Lo mínimo que necesita el bot: guardar la sesión cifrada y abrir/cerrar avisos.
+permissions:
+  contents: write
+  issues: write
+
+# Nunca dos ejecuciones a la vez: si se solapan, la segunda espera y al arrancar
+# ya ve en la hoja lo que envió la primera.
+concurrency:
+  group: birthday-bot
+  cancel-in-progress: false
 
 jobs:
   send-birthdays:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    env:
-      # Evita el warning de deprecación de Node.js 20 y la migración forzada del 2 jun 2026
-      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
     steps:
       # 1. Descargar código del repo (incluye auth_info/auth.enc)
       - name: 📥 Checkout del repositorio
-        uses: actions/checkout@v4
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+        uses: actions/checkout@v7
 
       # 2. Configurar Node.js 22
       - name: 🟢 Configurar Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: 'npm'
 
-      # 3. Instalar dependencias (--legacy-peer-deps por conflicto de sharp)
+      # 3. Instalar dependencias
       - name: 📦 Instalar dependencias
-        run: npm ci --legacy-peer-deps
+        run: npm ci
 
       # 4. Restaurar sesión de WhatsApp desde auth.enc
       - name: 🔓 Desencriptar sesión de WhatsApp
@@ -42,37 +62,108 @@ jobs:
         env:
           AUTH_ENCRYPTION_KEY: ${{ secrets.AUTH_ENCRYPTION_KEY }}
 
-      # 5. Ejecutar el bot principal
+      # 5. Ejecutar el bot principal.
+      #    Termina en rojo si algo no salió bien: sesión cerrada, hoja inaccesible,
+      #    un saludo fallido o un cumpleaños de ayer sin enviar.
       - name: 🎂 Ejecutar Birthday Bot
-        run: node src/index.js
+        id: bot
+        run: node src/index.js ${{ inputs.simulacro && '--simulacro' || '' }}
         env:
           GOOGLE_SERVICE_ACCOUNT_EMAIL: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_EMAIL }}
           GOOGLE_PRIVATE_KEY: ${{ secrets.GOOGLE_PRIVATE_KEY }}
           GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
           AUTH_ENCRYPTION_KEY: ${{ secrets.AUTH_ENCRYPTION_KEY }}
+          HORA_ENVIO_DESDE: '7'               # hora de Ecuador, incluida
+          HORA_ENVIO_HASTA: '21'              # hora de Ecuador, excluida
+          VERIFICAR_SESION_CADA_DIAS: '7'     # WhatsApp cierra sesiones con 30 días sin uso
 
-      # 6. Re-encriptar sesión actualizada (se ejecuta SIEMPRE, incluso si el bot falla)
+      # 6. Re-encriptar la sesión (se ejecuta SIEMPRE, incluso si el bot falla).
+      #    Si la sesión no cambió, auth.enc queda idéntico.
       - name: 🔒 Re-encriptar sesión de WhatsApp
         if: always()
         run: node scripts/encrypt-auth.js
         env:
           AUTH_ENCRYPTION_KEY: ${{ secrets.AUTH_ENCRYPTION_KEY }}
 
-      # 7. Commit y push de la sesión actualizada al repo
+      # 7. Guardar la sesión y la fecha de verificación, SOLO si cambiaron.
+      #    Antes este paso subía un commit de 1,8 MB todos los días, hubiera cambios o no.
       - name: 💾 Guardar sesión actualizada
         if: always()
         run: |
           git config user.name "Birthday Bot"
           git config user.email "bot@birthday.bot"
-          git add auth_info/auth.enc
-          git diff --staged --quiet || git commit -m "🔄 Auth renovado [skip ci]"
-          git pull --rebase origin main || true
-          git push || echo "⚠️ Sin cambios que commitear"
+          git add --all auth_info
+          if git diff --staged --quiet; then
+            echo "La sesión no cambió: no hay nada que guardar."
+            exit 0
+          fi
+          git commit -m "🔄 Estado de la sesión de WhatsApp [skip ci]"
+          git pull --rebase origin "${GITHUB_REF_NAME}"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
 
-      # 8. Notificación por email si el bot falla (requiere EMAIL_USER y EMAIL_APP_PASSWORD)
-      - name: 🚨 Notificar fallo por email
+      # 8. Si algo falló, abrir un aviso (issue) asignado al dueño del repo.
+      #    No depende de ninguna contraseña. Un solo aviso abierto a la vez: si ya
+      #    hay uno, solo se añade un comentario cuando lleva más de 20 h sin novedades.
+      - name: 🚨 Abrir aviso de fallo
         if: failure()
-        uses: dawidd6/action-send-mail@v3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          AVISO: ${{ steps.bot.outputs.aviso }}
+          CODIGO: ${{ steps.bot.outputs.codigo }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          FECHA=$(TZ=America/Guayaquil date '+%Y-%m-%d %H:%M')
+          CUERPO="${AVISO:-El bot falló antes de poder explicar el motivo (instalación, descifrado de la sesión o guardado). Revisa el log de la ejecución.}"
+          PIE=$(printf -- '---\nEjecución: %s\nFecha (Ecuador): %s' "$RUN_URL" "$FECHA")
+
+          # Un saludo "en duda" necesita que una persona mire la hoja. Va en su propio
+          # aviso, que NO se cierra solo aunque el bot vuelva a terminar bien.
+          if [ "$CODIGO" = "ENVIO_DUDOSO" ]; then
+            gh label create revision-manual --color D93F0B --description "Birthday Bot: hay que revisar algo a mano" 2>/dev/null || true
+            gh issue create \
+              --title "⚠️ Birthday Bot: revisa un saludo a mano — ${FECHA}" \
+              --label revision-manual \
+              --assignee "${GITHUB_REPOSITORY_OWNER}" \
+              --body "$(printf '%s\n\n%s' "$CUERPO" "$PIE")"
+            exit 0
+          fi
+
+          TEXTO=$(printf '%s\n\n%s\n\nEste aviso se cierra solo cuando el bot vuelva a terminar sin errores.' "$CUERPO" "$PIE")
+
+          ABIERTO=$(gh issue list --state open --label bot-alerta --json number --jq '.[0].number // empty')
+          if [ -z "$ABIERTO" ]; then
+            gh label create bot-alerta --color B60205 --description "Fallo del Birthday Bot" 2>/dev/null || true
+            gh issue create \
+              --title "🚨 Birthday Bot falló — ${FECHA}" \
+              --label bot-alerta \
+              --assignee "${GITHUB_REPOSITORY_OWNER}" \
+              --body "$TEXTO"
+          elif [ "$(gh issue view "$ABIERTO" --json updatedAt --jq '(now - (.updatedAt | fromdateiso8601)) > 72000')" = "true" ]; then
+            gh issue comment "$ABIERTO" --body "Sigue fallando.
+
+          $TEXTO"
+          else
+            echo "Ya hay un aviso abierto y reciente (#$ABIERTO): no se repite."
+          fi
+
+      # 9. Si el bot volvió a funcionar, cerrar el aviso que estuviera abierto.
+      - name: ✅ Cerrar aviso si el bot se recuperó
+        if: success() && !inputs.simulacro
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for NUMERO in $(gh issue list --state open --label bot-alerta --json number --jq '.[].number'); do
+            gh issue close "$NUMERO" --comment "✅ El bot volvió a terminar sin errores. Se cierra el aviso."
+          done
+
+      # 10. Aviso adicional por email (requiere los secretos EMAIL_USER y EMAIL_APP_PASSWORD).
+      #     Es un extra: si las credenciales no sirven, el aviso del paso 8 ya salió.
+      - name: 📧 Notificar fallo por email
+        if: failure()
+        continue-on-error: true
+        uses: dawidd6/action-send-mail@v24
         with:
           server_address: smtp.gmail.com
           server_port: 465
@@ -82,14 +173,9 @@ jobs:
           body: |
             El bot de cumpleaños falló el día de hoy.
 
+            ${{ steps.bot.outputs.aviso }}
+
             🔗 Ver log completo:
             ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-
-            📋 Posibles causas:
-            - Sesión de WhatsApp expirada (requiere npm run setup + push)
-            - Error de conexión a Google Sheets
-            - Número de teléfono inválido en los contactos
-
-            Responde a este email si necesitas soporte.
           to: ${{ secrets.EMAIL_USER }}
           from: Birthday Bot <${{ secrets.EMAIL_USER }}>

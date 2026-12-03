@@ -7,7 +7,7 @@ Este proyecto está diseñado para funcionar en un escenario de bajo volumen (5-
    - Enviar desde múltiples sesiones de WhatsApp (manejando varios `auth.enc`).
 
 2. **Reintentos y Cola Asíncrona (Celery/Redis)**
-   - Si el número falla, enviar a una cola de reintentos para intentarlo 1 hora después. (Actualmente solo se registra el error).
+   - Hoy un envío fallido se reintenta en la siguiente ejecución programada del mismo día (hay cinco). Una cola permitiría reintentar a los pocos minutos y seguir al día siguiente.
 
 3. **Mensajes Multilingües**
    - Soporte para enviar mensajes en Inglés o Español dependiendo de un campo de "Idioma" en el Google Sheet.

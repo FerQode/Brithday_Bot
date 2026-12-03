@@ -63,19 +63,31 @@ Luego edítalo con tus valores reales. Ver `.env.example` para ver qué va en ca
 
 ---
 
-## Paso 4: Imagen de plantilla
+## Paso 4: Imágenes de plantilla
 
-Coloca tu imagen de diseño en:
+Coloca tus diseños en:
 
 ```
-assets/plantilla.jpg
+assets/plantilla_1.jpg
+assets/plantilla_2.jpg
+assets/plantilla_3.jpg
 ```
 
-Tamaño recomendado: **1080 × 1080 px** (formato cuadrado, ideal para WhatsApp).
+El bot elige una al azar entre las que existan (también acepta `assets/plantilla.jpg`). Tamaño recomendado: **1080 × 1080 px** (formato cuadrado, ideal para WhatsApp).
 
 ---
 
-## Paso 5: Autenticación de WhatsApp (QR)
+## Paso 5: Prueba la conexión a Google Sheets
+
+```bash
+npm run test:sheet
+```
+
+Deberías ver un mensaje de éxito indicando cuántas filas se leyeron. Con `npm run simulacro` verás además qué haría el bot hoy, sin enviar nada.
+
+---
+
+## Paso 6: Autenticación de WhatsApp (QR)
 
 Ejecuta el script de setup:
 
@@ -85,28 +97,29 @@ npm run setup
 
 1. Aparecerá un código QR en la terminal.
 2. En tu celular, abre WhatsApp → **Configuración → Dispositivos vinculados → Vincular un dispositivo**.
-3. Escanea el QR. El script esperará hasta 120 segundos.
-4. Una vez conectado, se generará el archivo encriptado `auth_info/auth.enc`.
+3. Escanea el QR. Tienes 3 minutos (el QR se renueva solo).
+4. Una vez conectado, se generan `auth_info/auth.enc` (la sesión, cifrada) y `auth_info/status.json` (la fecha de la última verificación).
 
----
-
-## Paso 6: Prueba la conexión a Google Sheets
+Opcional, pero recomendable: envíate una tarjeta de prueba para comprobar la sesión de punta a punta. Sin número la recibes en tu propio WhatsApp; para otro destino, `npm run test:send -- 5939XXXXXXXX`.
 
 ```bash
-npm run test:sheet
+npm run test:send
 ```
 
-Deberías ver un mensaje de éxito indicando cuántas filas se leyeron.
+> ⚠️ **Una sesión, un solo sitio.** Después de subir `auth_info/`, la sesión que vale es la que usa GitHub. No ejecutes `npm start` en tu PC: las dos copias dejarían de coincidir. Para probar en local usa `npm run simulacro`.
+>
+> Si algún día WhatsApp cierra la sesión, el bot te avisará con un issue: repite este paso y vuelve a subir `auth_info/`.
 
 ---
 
 ## Paso 7: Subir a GitHub
 
 ### ✅ SÍ debes subir al repositorio:
-- `auth_info/auth.enc` — Archivo **encriptado** y seguro
+- `auth_info/` — `auth.enc` (sesión **cifrada**) y `status.json` (sin datos personales)
 - `src/` — Todo el código fuente
 - `scripts/` — Scripts de utilidad
-- `assets/plantilla.jpg` — Imagen de plantilla
+- `test/` — Pruebas automáticas
+- `assets/plantilla_*.jpg` — Imágenes de plantilla
 - `.github/workflows/birthday-bot.yml` — Workflow de automatización
 - `package.json` y `package-lock.json`
 - `docs/` — Documentación
@@ -131,21 +144,33 @@ Añade los siguientes secretos con exactamente estos nombres:
 | `GOOGLE_PRIVATE_KEY` | La `private_key` completa del JSON |
 | `GOOGLE_SHEET_ID` | El ID de tu Google Sheet |
 | `AUTH_ENCRYPTION_KEY` | La misma clave que usaste en tu `.env` local |
+| `EMAIL_USER` *(opcional)* | Tu dirección de Gmail, para recibir además un correo cuando el bot falle |
+| `EMAIL_APP_PASSWORD` *(opcional)* | Una **contraseña de aplicación** de Gmail (no tu contraseña normal) |
+
+Los dos últimos son un extra: el aviso principal es un issue de GitHub y no necesita ninguna contraseña.
 
 ---
 
-## Paso 9: Habilitar permisos de escritura en GitHub Actions
+## Paso 9: Permisos y avisos
 
-Para que el bot pueda hacer commit del `auth.enc` actualizado tras cada ejecución:
-
-1. Ve a **Settings → Actions → General**.
-2. Baja hasta **"Workflow permissions"**.
-3. Selecciona **"Read and write permissions"**.
-4. Guarda.
+- **Permisos**: el workflow ya declara los que necesita (`contents: write` para guardar la sesión e `issues: write` para los avisos). No hay que cambiar nada en *Settings → Actions*.
+- **Issues**: deben estar activados en el repositorio (*Settings → General → Features → Issues*), porque así avisa el bot.
+- **Notificaciones**: comprueba en *github.com → Settings → Notifications* que recibes correo cuando te asignan un issue.
 
 ---
 
 ## ✅ Todo listo
 
-El bot se ejecutará automáticamente todos los días a las **10:30 AM hora de Ecuador**.  
-Para forzar una ejecución manual, ve a **Actions → Birthday Bot Cron → Run workflow**.
+El bot se ejecuta solo **5 veces al día** (08:17, 10:17, 12:17, 15:17 y 18:17, hora de Ecuador; GitHub puede retrasarlas). La primera que cae entre las 07:00 y las 21:00 envía los saludos del día; las demás no repiten nada.
+
+- Para lanzarlo a mano: **Actions → 🎂 Birthday Bot — Envío Diario → Run workflow**. Una ejecución manual siempre comprueba la sesión de WhatsApp. Marca la casilla *simulacro* si solo quieres ver qué haría.
+- Cada ejecución deja un resumen en su página (contactos revisados, saludos enviados, estado de la sesión).
+- Si algo falla, recibirás un issue con la causa y los pasos. Ver [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
+
+### Ajustes opcionales (en el workflow)
+
+| Variable | Por defecto | Qué controla |
+|---|---|---|
+| `HORA_ENVIO_DESDE` | `7` | Primera hora (Ecuador) a la que se puede enviar. |
+| `HORA_ENVIO_HASTA` | `21` | Hora a partir de la cual ya no se envía. |
+| `VERIFICAR_SESION_CADA_DIAS` | `7` | Cada cuántos días se comprueba la sesión aunque no haya cumpleaños. No lo subas de 20: WhatsApp cierra la sesión a los 30 días sin conexión. |

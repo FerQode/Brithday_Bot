@@ -45,6 +45,29 @@ function selectTemplate() {
  * @param {string} type - Rol: Estudiante, Profesor, Representante
  * @returns {Promise<Buffer>} Buffer de la imagen generada (JPEG)
  */
+/**
+ * El nombre viene de la hoja y se inserta dentro de un SVG: un "&" o un "<"
+ * sin escapar rompería la imagen y esa persona se quedaría sin tarjeta.
+ */
+function escaparXml(valor) {
+    return String(valor ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+}
+
+/**
+ * Tamaño de letra para la línea del nombre. A 80 px caben unos 18 caracteres;
+ * un nombre completo más largo se salía de la tarjeta por los dos lados.
+ * Se reduce la letra lo justo para que quepa en el ancho útil.
+ */
+export function tamanoParaNombre(texto, { maximo = 80, minimo = 30, anchoUtil = 1000 } = {}) {
+    // Ancho medio de un carácter en negrita, en proporción al tamaño de la letra.
+    const ANCHO_MEDIO = 0.68;
+    const cabe = Math.floor(anchoUtil / (Math.max(String(texto).length, 1) * ANCHO_MEDIO));
+    return Math.max(minimo, Math.min(maximo, cabe));
+}
+
 export async function generateCard(name, age, type) {
     const { templatePath, templateName } = selectTemplate();
 
@@ -67,11 +90,11 @@ export async function generateCard(name, age, type) {
             <text x="540" y="500" text-anchor="middle" class="title"
                   filter="drop-shadow(3px 3px 2px rgba(0,0,0,0.6))">¡Feliz Cumpleaños,</text>
             <!-- Línea 2: Nombre completo -->
-            <text x="540" y="600" text-anchor="middle" class="title"
-                  filter="drop-shadow(3px 3px 2px rgba(0,0,0,0.6))">${name}!</text>
+            <text x="540" y="600" text-anchor="middle" class="title" style="font-size: ${tamanoParaNombre(`${name}!`)}px"
+                  filter="drop-shadow(3px 3px 2px rgba(0,0,0,0.6))">${escaparXml(name)}!</text>
             <!-- Línea 3: Edad -->
             <text x="540" y="700" text-anchor="middle" class="subtitle"
-                  filter="drop-shadow(2px 2px 2px rgba(0,0,0,0.6))">¡Que disfrutes tus ${age} años!</text>
+                  filter="drop-shadow(2px 2px 2px rgba(0,0,0,0.6))">¡Que disfrutes tus ${escaparXml(age)} años!</text>
         </svg>
     `;
 
