@@ -4,6 +4,7 @@ import * as baileys from '@whiskeysockets/baileys';
 import pino from 'pino';
 import path from 'path';
 import fs from 'fs/promises';
+import { randomInt } from 'crypto';
 import qrcode from 'qrcode-terminal';
 
 // Extraer funciones desde named exports
@@ -15,6 +16,18 @@ if (typeof makeWASocket !== 'function') {
 }
 if (typeof useMultiFileAuthState !== 'function') {
     throw new Error('useMultiFileAuthState no encontrado en @whiskeysockets/baileys. Verifica la versión instalada.');
+}
+
+// libsignal (el cifrado que usa Baileys) imprime por consola el estado completo de las
+// sesiones cifradas, claves privadas incluidas ("Closing session: SessionEntry {...}").
+// El repositorio es público y sus logs de GitHub Actions también: esas líneas no salen.
+const VOLCADOS_DE_SESION = /^(Closing session|Opening session|Removing old closed session|Session already closed)/;
+for (const metodo of ['log', 'info', 'warn']) {
+    const original = console[metodo].bind(console);
+    console[metodo] = (...args) => {
+        if (typeof args[0] === 'string' && VOLCADOS_DE_SESION.test(args[0])) return;
+        original(...args);
+    };
 }
 
 const logger = pino({ level: 'info' });
@@ -62,24 +75,37 @@ export class ErrorWhatsApp extends Error {
  * @param {boolean} [opciones.permitirQr=false]  true solo en `npm run setup`. En una ejecución
  *        normal, que WhatsApp pida un QR significa que no hay sesión: se falla de inmediato
  *        en vez de imprimir un QR en un log público y esperar a que caduque.
- * @param {number}  [opciones.limiteMs]  Tiempo total máximo (60 s normal, 180 s con QR, 10 min con código).
+ * @param {number}  [opciones.limiteMs]  Tiempo total máximo (60 s normal, 3 min con QR, 30 min con código).
  * @param {string}  [opciones.telefonoParaCodigo]  Solo en `npm run setup`: en vez de un QR, pide un
  *        código de 8 caracteres para vincular escribiéndolo en el teléfono (sin cámara ni pantalla aparte).
+ *        El código es el mismo durante todo el plazo, aunque la conexión se renueve por debajo.
  */
-export async function connectToWhatsApp({ permitirQr = false, limiteMs, telefonoParaCodigo } = {}) {
+export async function connectToWhatsApp({ permitirQr = false, limiteMs, telefonoParaCodigo, alMostrarQr, qrTimeoutMs } = {}) {
     await fs.mkdir(AUTH_DIR, { recursive: true });
     const conCodigo = permitirQr && Boolean(telefonoParaCodigo);
-    const limite = limiteMs ?? (conCodigo ? 600_000 : permitirQr ? 180_000 : 60_000);
+    const limite = limiteMs ?? (conCodigo ? 1_800_000 : permitirQr ? 600_000 : 60_000);
 
     return new Promise((resolveOuter, rejectOuter) => {
         const ctx = {
             permitirQr,
+            // Solo en setup: qué hacer con cada QR además de dibujarlo en la terminal
+            // (guardarlo como imagen) y cuánto dura cada uno (Baileys: 60 s el primero, 20 s los demás).
+            alMostrarQr: permitirQr ? alMostrarQr : undefined,
+            qrTimeoutMs: permitirQr ? qrTimeoutMs : undefined,
             telefonoParaCodigo: conCodigo ? String(telefonoParaCodigo).replace(/\D/g, '') : null,
+            // Un solo código para todo el plazo: quien lo recibe por otro medio (un chat,
+            // una llamada) puede escribirlo cuando pueda, sin perseguir códigos nuevos.
+            codigo: conCodigo ? nuevoCodigoVinculacion() : null,
+            minutosCodigo: Math.round(limite / 60_000),
+            codigoMostrado: false,
             terminado: false,
             socketActual: null,
-            // Primero se usa la versión de protocolo que trae Baileys. Si WhatsApp la
-            // rechaza (405), se reintenta con la versión vigente de WhatsApp Web.
-            usarVersionVigente: false,
+            // En una ejecución normal se usa la versión de protocolo que trae Baileys y,
+            // si WhatsApp la rechaza (405), se reintenta con la vigente de WhatsApp Web.
+            // Al vincular (setup) se usa la vigente desde el principio: con una versión
+            // desfasada WhatsApp sí entrega el QR o el código, pero el teléfono rechaza
+            // la vinculación con "No se pudo vincular el dispositivo" (Baileys #2679).
+            usarVersionVigente: permitirQr,
             resolver(sock) {
                 if (ctx.terminado) return;
                 ctx.terminado = true;
@@ -113,23 +139,40 @@ export async function connectToWhatsApp({ permitirQr = false, limiteMs, telefono
     });
 }
 
-/** Borra una vinculación a medias y abre una conexión nueva. */
-function reiniciarVinculacion(intento, ctx) {
+/**
+ * Borra una vinculación a medias y abre una conexión nueva.
+ * @param {number} siguienteIntento  1 si la anterior solo caducó (no cuenta como fallo).
+ */
+function reiniciarVinculacion(siguienteIntento, ctx) {
     (async () => {
         await fs.rm(AUTH_DIR, { recursive: true, force: true });
         await fs.mkdir(AUTH_DIR, { recursive: true });
-        startSocket(intento + 1, ctx);
+        if (siguienteIntento === 1) await delay(2000);
+        startSocket(siguienteIntento, ctx);
     })().catch((err) => ctx.rechazar(err));
 }
 
-/** Muestra el código de vinculación (8 caracteres) como lo pide WhatsApp: ABCD-1234. */
-function mostrarCodigo(codigo) {
-    const texto = String(codigo).replace(/^(.{4})(.{4})$/, '$1-$2');
+// Mismo alfabeto que usa Baileys para sus códigos (Crockford, sin 0, I, O ni U).
+const ALFABETO_CODIGO = '123456789ABCDEFGHJKLMNPQRSTVWXYZ';
+
+/** Código de vinculación de 8 caracteres al azar. */
+export function nuevoCodigoVinculacion() {
+    let codigo = '';
+    for (let i = 0; i < 8; i++) codigo += ALFABETO_CODIGO[randomInt(ALFABETO_CODIGO.length)];
+    return codigo;
+}
+
+/** ABCD1234 → ABCD-1234, como lo muestra WhatsApp. */
+const conGuion = (codigo) => String(codigo).replace(/^(.{4})(.{4})$/, '$1-$2');
+
+/** Muestra el código de vinculación en pantalla. */
+function mostrarCodigo(codigo, minutos) {
     console.log('\n══════════════════════════════════════════════════');
-    console.log(`   CODIGO DE VINCULACION:  ${texto}`);
+    console.log(`   CODIGO DE VINCULACION:  ${conGuion(codigo)}`);
     console.log('══════════════════════════════════════════════════');
     console.log('   En el teléfono: WhatsApp → Dispositivos vinculados → Vincular un dispositivo');
-    console.log('   → "Vincular con el número de teléfono" → escribe el código.\n');
+    console.log('   → "Vincular con el número de teléfono" → escribe el código.');
+    console.log(`   Es el mismo durante ${minutos} minutos: si da error, vuelve a escribirlo.\n`);
 }
 
 /** Versión vigente de WhatsApp Web, o undefined si no se pudo consultar. */
@@ -178,12 +221,19 @@ function startSocket(intento, ctx) {
         try {
             const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
             const version = ctx.usarVersionVigente ? await versionVigente() : undefined;
+            if (ctx.permitirQr && !ctx.versionAnunciada) {
+                ctx.versionAnunciada = true;
+                logger.info(version
+                    ? `🧩 Versión de WhatsApp Web: ${version.join('.')} (la vigente).`
+                    : '🧩 No se pudo consultar la versión vigente de WhatsApp Web: se usa la de Baileys.');
+            }
 
             const sock = makeWASocket({
                 auth: state,
                 // Sin `version` fija: la versión que se había dejado escrita aquí en abril de 2026
                 // dejó de ser aceptada por WhatsApp (error 405) unos meses después.
                 ...(version ? { version } : {}),
+                ...(ctx.qrTimeoutMs ? { qrTimeout: ctx.qrTimeoutMs } : {}),
                 // Browsers.ubuntu es el preset oficial — más estable que un array custom
                 browser: Browsers.ubuntu('Chrome'),
                 logger: pino({ level: 'silent' }),
@@ -194,6 +244,7 @@ function startSocket(intento, ctx) {
                 markOnlineOnConnect: false
             });
             ctx.socketActual = sock;
+            const abiertoEn = Date.now();
             let codigoPedido = false;
 
             sock.ev.on('connection.update', (update) => {
@@ -215,8 +266,12 @@ function startSocket(intento, ctx) {
                         // pedirlo, y se pide una sola vez por conexión.
                         if (!codigoPedido) {
                             codigoPedido = true;
-                            sock.requestPairingCode(ctx.telefonoParaCodigo)
-                                .then(mostrarCodigo)
+                            sock.requestPairingCode(ctx.telefonoParaCodigo, ctx.codigo)
+                                .then(() => {
+                                    if (ctx.codigoMostrado) return;
+                                    ctx.codigoMostrado = true;
+                                    mostrarCodigo(ctx.codigo, ctx.minutosCodigo);
+                                })
                                 .catch((err) => ctx.rechazar(new ErrorWhatsApp(
                                     'SIN_CONEXION',
                                     `WhatsApp no entregó el código de vinculación: ${err.message}`
@@ -226,6 +281,11 @@ function startSocket(intento, ctx) {
                         // Mostrar QR en terminal cuando Baileys lo genere
                         logger.info('📱 Escanea este QR con WhatsApp → Dispositivos vinculados → Vincular dispositivo:');
                         qrcode.generate(qr, { small: true });
+                        if (ctx.alMostrarQr) {
+                            Promise.resolve()
+                                .then(() => ctx.alMostrarQr(qr))
+                                .catch((err) => logger.warn(`No se pudo guardar el QR como imagen: ${err.message}`));
+                        }
                     }
                 }
 
@@ -235,13 +295,17 @@ function startSocket(intento, ctx) {
 
                     // Durante la vinculación (setup), un cierre antes de completarla deja la
                     // sesión a medias: con el código de vinculación Baileys ya anotó el número,
-                    // y el siguiente intento recibiría un 401. Se vuelve a empezar de cero,
-                    // con un QR o un código nuevos.
+                    // y el siguiente intento recibiría un 401. Se vuelve a empezar de cero.
+                    // Baileys cierra cada conexión de vinculación a los ~160 s (408): eso es
+                    // una renovación normal, no un fallo. Un cierre rápido sí cuenta como fallo.
                     if (ctx.permitirQr && !state.creds?.account) {
-                        if (ctx.telefonoParaCodigo) {
-                            logger.info('⌛ El código caducó sin usarse. Se pide uno nuevo.');
+                        const soloCaduco = Date.now() - abiertoEn > 60_000;
+                        if (soloCaduco) {
+                            logger.info(ctx.codigo
+                                ? `↻ Conexión renovada. El código sigue siendo ${conGuion(ctx.codigo)}.`
+                                : '↻ El QR caducó sin usarse. Aparece uno nuevo.');
                         }
-                        reiniciarVinculacion(intento, ctx);
+                        reiniciarVinculacion(soloCaduco ? 1 : intento + 1, ctx);
                         return;
                     }
 

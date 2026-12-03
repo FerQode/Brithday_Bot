@@ -17,7 +17,7 @@ Para ver qué haría el bot sin enviar nada: `npm run simulacro` (o `npm run sim
 - **Solución** (2 minutos, en tu PC):
   1. `git pull`
   2. `npm install`
-  3. `npm run setup` y escanea el QR (*WhatsApp → Dispositivos vinculados → Vincular un dispositivo*). Si no puedes escanear, `npm run setup -- --codigo` te da un código para escribir en el teléfono.
+  3. `npm run setup` y escanea el QR (*WhatsApp → Dispositivos vinculados → Vincular un dispositivo*). Si no estás frente al PC, el QR también se guarda como imagen (la ruta sale en pantalla) para verlo en otra pantalla. `npm run setup -- --codigo` da un código para escribir en el teléfono, pero si el teléfono responde *"No se pudo vincular el dispositivo"*, vuelve al QR.
   4. Opcional: `npm run test:send` (te envía una tarjeta de prueba a tu propio WhatsApp).
   5. `git add auth_info` → `git commit -m "Nueva sesión de WhatsApp"` → `git push`
 

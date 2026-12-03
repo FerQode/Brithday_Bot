@@ -18,10 +18,13 @@ import { connectToWhatsApp, disconnectWhatsApp } from '../src/whatsappSender.js'
 import { encryptAuthState, decryptAuthState } from '../src/authManager.js';
 import { guardarEstado } from '../src/estadoSesion.js';
 import { ocultarTelefono } from '../src/privacidad.js';
+import { guardarQrPng } from './qrImagen.js';
 import pino from 'pino';
 
 const logger = pino({ level: 'info' });
 const AUTH_DIR = path.resolve('auth_info_baileys');
+// Copia del QR como imagen, para escanearlo desde otra pantalla (fuera del repositorio).
+const RUTA_QR = path.join(os.tmpdir(), 'birthday-bot-qr.png');
 const argCodigo = process.argv.slice(2).find((a) => a === '--codigo' || a.startsWith('--codigo='));
 
 /** Número de la cuenta guardada en auth_info/auth.enc (la sesión anterior), o null. */
@@ -92,12 +95,12 @@ async function setup() {
         console.log('   1. Cuando aparezca el código de 8 caracteres, abre WhatsApp en tu celular.');
         console.log('   2. Ve a: Dispositivos vinculados → Vincular un dispositivo.');
         console.log('   3. Toca "Vincular con el número de teléfono" y escribe el código.');
-        console.log('   Cada código dura unos 2 minutos; si caduca, aparece otro (usa siempre el último). Tienes 10 minutos.\n');
+        console.log('   El código no cambia durante 30 minutos: escríbelo cuando puedas.\n');
     } else {
         console.log('   1. Cuando aparezca el QR, abre WhatsApp en tu celular.');
         console.log('   2. Ve a: Configuración → Dispositivos vinculados → Vincular un dispositivo.');
-        console.log('   3. Escanea el código QR. Tienes 3 minutos (el QR se renueva solo).');
-        console.log('   ¿No tienes delante esta pantalla? Usa: npm run setup -- --codigo\n');
+        console.log('   3. Escanea el código QR. Cada QR dura 1 minuto y se renueva solo; tienes 10 minutos.');
+        console.log(`   El QR también se guarda como imagen en ${RUTA_QR} (para verlo en otra pantalla).\n`);
     }
 
     // ── Validar AUTH_ENCRYPTION_KEY ─────────────────────────────────
@@ -140,7 +143,16 @@ async function setup() {
     let exitCode = 0;
     try {
         logger.info('🔗 Iniciando conexión con WhatsApp...\n');
-        sock = await connectToWhatsApp({ permitirQr: true, telefonoParaCodigo });
+        sock = await connectToWhatsApp({
+            permitirQr: true,
+            telefonoParaCodigo,
+            alMostrarQr: async (qr) => {
+                await guardarQrPng(qr, RUTA_QR);
+                logger.info(`🖼️  QR nuevo guardado como imagen: ${RUTA_QR}`);
+            },
+            qrTimeoutMs: 60_000
+        });
+        await fs.rm(RUTA_QR, { force: true });
 
         logger.info('⏳ Esperando sincronización de credenciales (máximo 45 segundos)...');
         await esperarSincronizacion(sock);
