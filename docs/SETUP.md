@@ -98,6 +98,14 @@ npm run setup
 1. Aparecerá un código QR en la terminal.
 2. En tu celular, abre WhatsApp → **Configuración → Dispositivos vinculados → Vincular un dispositivo**.
 3. Escanea el QR. Tienes 3 minutos (el QR se renueva solo).
+
+¿No puedes escanear (no tienes delante la pantalla del PC, la cámara falla)? Vincula con un código:
+
+```bash
+npm run setup -- --codigo=5939XXXXXXXX
+```
+
+Aparece un código de 8 caracteres. En el teléfono: **Dispositivos vinculados → Vincular un dispositivo → "Vincular con el número de teléfono"** y lo escribes. Si ya hubo una sesión antes, basta con `npm run setup -- --codigo`: usa el mismo número.
 4. Una vez conectado, se generan `auth_info/auth.enc` (la sesión, cifrada) y `auth_info/status.json` (la fecha de la última verificación).
 
 Opcional, pero recomendable: envíate una tarjeta de prueba para comprobar la sesión de punta a punta. Sin número la recibes en tu propio WhatsApp; para otro destino, `npm run test:send -- 5939XXXXXXXX`.

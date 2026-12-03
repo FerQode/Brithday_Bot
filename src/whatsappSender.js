@@ -62,15 +62,19 @@ export class ErrorWhatsApp extends Error {
  * @param {boolean} [opciones.permitirQr=false]  true solo en `npm run setup`. En una ejecución
  *        normal, que WhatsApp pida un QR significa que no hay sesión: se falla de inmediato
  *        en vez de imprimir un QR en un log público y esperar a que caduque.
- * @param {number}  [opciones.limiteMs]  Tiempo total máximo (60 s normal, 180 s con QR).
+ * @param {number}  [opciones.limiteMs]  Tiempo total máximo (60 s normal, 180 s con QR, 10 min con código).
+ * @param {string}  [opciones.telefonoParaCodigo]  Solo en `npm run setup`: en vez de un QR, pide un
+ *        código de 8 caracteres para vincular escribiéndolo en el teléfono (sin cámara ni pantalla aparte).
  */
-export async function connectToWhatsApp({ permitirQr = false, limiteMs } = {}) {
+export async function connectToWhatsApp({ permitirQr = false, limiteMs, telefonoParaCodigo } = {}) {
     await fs.mkdir(AUTH_DIR, { recursive: true });
-    const limite = limiteMs ?? (permitirQr ? 180_000 : 60_000);
+    const conCodigo = permitirQr && Boolean(telefonoParaCodigo);
+    const limite = limiteMs ?? (conCodigo ? 600_000 : permitirQr ? 180_000 : 60_000);
 
     return new Promise((resolveOuter, rejectOuter) => {
         const ctx = {
             permitirQr,
+            telefonoParaCodigo: conCodigo ? String(telefonoParaCodigo).replace(/\D/g, '') : null,
             terminado: false,
             socketActual: null,
             // Primero se usa la versión de protocolo que trae Baileys. Si WhatsApp la
@@ -95,16 +99,37 @@ export async function connectToWhatsApp({ permitirQr = false, limiteMs } = {}) {
         // El timeout global se crea UNA sola vez aquí, fuera de startSocket.
         // No se resetea entre reintentos.
         const globalTimeout = setTimeout(() => {
-            ctx.rechazar(new ErrorWhatsApp(
-                'SIN_CONEXION',
-                `No se estableció conexión con WhatsApp en ${limite / 1000} segundos.` +
-                (permitirQr ? '\n  → ¿Escaneaste el QR antes de que caducara? Ejecuta npm run setup de nuevo.' : '')
-            ));
+            const plazo = limite >= 120_000 ? `${Math.round(limite / 60_000)} minutos` : `${limite / 1000} segundos`;
+            const pista = conCodigo
+                ? '\n  → Nadie escribió el código a tiempo. Cuando tengas el teléfono a mano: npm run setup -- --codigo'
+                : permitirQr
+                    ? '\n  → ¿Escaneaste el QR antes de que caducara? Ejecuta npm run setup de nuevo.'
+                    : '';
+            ctx.rechazar(new ErrorWhatsApp('SIN_CONEXION', `No se estableció conexión con WhatsApp en ${plazo}.${pista}`));
         }, limite);
 
         // Arrancar desde el intento 1
         startSocket(1, ctx);
     });
+}
+
+/** Borra una vinculación a medias y abre una conexión nueva. */
+function reiniciarVinculacion(intento, ctx) {
+    (async () => {
+        await fs.rm(AUTH_DIR, { recursive: true, force: true });
+        await fs.mkdir(AUTH_DIR, { recursive: true });
+        startSocket(intento + 1, ctx);
+    })().catch((err) => ctx.rechazar(err));
+}
+
+/** Muestra el código de vinculación (8 caracteres) como lo pide WhatsApp: ABCD-1234. */
+function mostrarCodigo(codigo) {
+    const texto = String(codigo).replace(/^(.{4})(.{4})$/, '$1-$2');
+    console.log('\n══════════════════════════════════════════════════');
+    console.log(`   CODIGO DE VINCULACION:  ${texto}`);
+    console.log('══════════════════════════════════════════════════');
+    console.log('   En el teléfono: WhatsApp → Dispositivos vinculados → Vincular un dispositivo');
+    console.log('   → "Vincular con el número de teléfono" → escribe el código.\n');
 }
 
 /** Versión vigente de WhatsApp Web, o undefined si no se pudo consultar. */
@@ -169,6 +194,7 @@ function startSocket(intento, ctx) {
                 markOnlineOnConnect: false
             });
             ctx.socketActual = sock;
+            let codigoPedido = false;
 
             sock.ev.on('connection.update', (update) => {
                 if (ctx.terminado) return;
@@ -184,14 +210,40 @@ function startSocket(intento, ctx) {
                         ));
                         return;
                     }
-                    // Mostrar QR en terminal cuando Baileys lo genere
-                    logger.info('📱 Escanea este QR con WhatsApp → Dispositivos vinculados → Vincular dispositivo:');
-                    qrcode.generate(qr, { small: true });
+                    if (ctx.telefonoParaCodigo) {
+                        // Vincular con código. WhatsApp exige esperar al primer QR antes de
+                        // pedirlo, y se pide una sola vez por conexión.
+                        if (!codigoPedido) {
+                            codigoPedido = true;
+                            sock.requestPairingCode(ctx.telefonoParaCodigo)
+                                .then(mostrarCodigo)
+                                .catch((err) => ctx.rechazar(new ErrorWhatsApp(
+                                    'SIN_CONEXION',
+                                    `WhatsApp no entregó el código de vinculación: ${err.message}`
+                                )));
+                        }
+                    } else {
+                        // Mostrar QR en terminal cuando Baileys lo genere
+                        logger.info('📱 Escanea este QR con WhatsApp → Dispositivos vinculados → Vincular dispositivo:');
+                        qrcode.generate(qr, { small: true });
+                    }
                 }
 
                 if (connection === 'close') {
                     const statusCode = lastDisconnect?.error?.output?.statusCode;
                     logger.info(`🔌 Conexión cerrada (código: ${statusCode ?? 'desconocido'}) — intento ${intento}/${MAX_REINTENTOS}`);
+
+                    // Durante la vinculación (setup), un cierre antes de completarla deja la
+                    // sesión a medias: con el código de vinculación Baileys ya anotó el número,
+                    // y el siguiente intento recibiría un 401. Se vuelve a empezar de cero,
+                    // con un QR o un código nuevos.
+                    if (ctx.permitirQr && !state.creds?.account) {
+                        if (ctx.telefonoParaCodigo) {
+                            logger.info('⌛ El código caducó sin usarse. Se pide uno nuevo.');
+                        }
+                        reiniciarVinculacion(intento, ctx);
+                        return;
+                    }
 
                     if (statusCode === DisconnectReason.loggedOut) {
                         // Sesión explícitamente cerrada — no reintentar

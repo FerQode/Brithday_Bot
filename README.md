@@ -44,6 +44,7 @@ Sistema automatizado de envío de tarjetas de cumpleaños por WhatsApp, diseñad
 | Comando | Qué hace |
 |---|---|
 | `npm run setup` | Vincula WhatsApp con un QR y guarda la sesión cifrada en `auth_info/`. |
+| `npm run setup -- --codigo` | Lo mismo, pero con un código de 8 caracteres que se escribe en el teléfono (sin escanear nada). Usa el número de la sesión anterior; para otro: `--codigo=5939XXXXXXXX`. |
 | `npm run simulacro` | Lee la hoja y dice qué haría hoy, sin conectarse a WhatsApp ni escribir nada. |
 | `npm run simulacro -- --fecha=2027-04-28` | Lo mismo, fingiendo que hoy es otra fecha. Admite hora: `"--fecha=2027-04-28 06:30"`. |
 | `npm run test:send` | Envía una tarjeta de prueba a tu propio WhatsApp (o a otro número: `npm run test:send -- 593991234567`). Úsalo tras `npm run setup`, antes de subir `auth_info/`. |

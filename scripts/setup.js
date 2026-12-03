@@ -1,16 +1,43 @@
 //scripts/setup.js
+//
+//   npm run setup                          → vincula escaneando un QR
+//   npm run setup -- --codigo              → vincula con un código de 8 caracteres, para el
+//                                            mismo número que la sesión anterior
+//   npm run setup -- --codigo=593991234567 → código para ese número
+//
+// El código se escribe en el propio teléfono (WhatsApp → Dispositivos vinculados →
+// Vincular un dispositivo → "Vincular con el número de teléfono"): no hace falta
+// tener delante la pantalla del PC.
 import 'dotenv/config';
 import readline from 'readline';
+import os from 'os';
 import path from 'path';
 import fs from 'fs/promises';
 import { existsSync } from 'fs';
 import { connectToWhatsApp, disconnectWhatsApp } from '../src/whatsappSender.js';
-import { encryptAuthState } from '../src/authManager.js';
+import { encryptAuthState, decryptAuthState } from '../src/authManager.js';
 import { guardarEstado } from '../src/estadoSesion.js';
+import { ocultarTelefono } from '../src/privacidad.js';
 import pino from 'pino';
 
 const logger = pino({ level: 'info' });
 const AUTH_DIR = path.resolve('auth_info_baileys');
+const argCodigo = process.argv.slice(2).find((a) => a === '--codigo' || a.startsWith('--codigo='));
+
+/** Número de la cuenta guardada en auth_info/auth.enc (la sesión anterior), o null. */
+async function numeroDeSesionAnterior() {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'birthday-bot-sesion-'));
+    try {
+        const { restaurado } = await decryptAuthState({ dirSesion: tmp, silencioso: true });
+        if (!restaurado) return null;
+        const creds = JSON.parse(await fs.readFile(path.join(tmp, 'creds.json'), 'utf8'));
+        return String(creds?.me?.id ?? '').split('@')[0].split(':')[0].replace(/\D/g, '') || null;
+    } catch {
+        return null;
+    } finally {
+        await fs.rm(tmp, { recursive: true, force: true });
+    }
+}
 
 /**
  * Solicita al usuario un valor por terminal si falta una variable de entorno.
@@ -61,9 +88,17 @@ async function setup() {
     console.log('║         🎂  Birthday Bot — Setup Inicial         ║');
     console.log('╚══════════════════════════════════════════════════╝\n');
     console.log('📌 Instrucciones:');
-    console.log('   1. Cuando aparezca el QR, abre WhatsApp en tu celular.');
-    console.log('   2. Ve a: Configuración → Dispositivos vinculados → Vincular un dispositivo.');
-    console.log('   3. Escanea el código QR. Tienes 3 minutos (el QR se renueva solo).\n');
+    if (argCodigo) {
+        console.log('   1. Cuando aparezca el código de 8 caracteres, abre WhatsApp en tu celular.');
+        console.log('   2. Ve a: Dispositivos vinculados → Vincular un dispositivo.');
+        console.log('   3. Toca "Vincular con el número de teléfono" y escribe el código.');
+        console.log('   Cada código dura unos 2 minutos; si caduca, aparece otro (usa siempre el último). Tienes 10 minutos.\n');
+    } else {
+        console.log('   1. Cuando aparezca el QR, abre WhatsApp en tu celular.');
+        console.log('   2. Ve a: Configuración → Dispositivos vinculados → Vincular un dispositivo.');
+        console.log('   3. Escanea el código QR. Tienes 3 minutos (el QR se renueva solo).');
+        console.log('   ¿No tienes delante esta pantalla? Usa: npm run setup -- --codigo\n');
+    }
 
     // ── Validar AUTH_ENCRYPTION_KEY ─────────────────────────────────
     if (!process.env.AUTH_ENCRYPTION_KEY) {
@@ -75,6 +110,19 @@ async function setup() {
         }
         process.env.AUTH_ENCRYPTION_KEY = key;
         logger.info('✅ Clave definida para esta sesión. Recuerda añadirla permanentemente a tu .env');
+    }
+
+    // ── Número para el código de vinculación (antes de tocar nada) ───
+    let telefonoParaCodigo;
+    if (argCodigo) {
+        telefonoParaCodigo = argCodigo.includes('=')
+            ? argCodigo.slice(argCodigo.indexOf('=') + 1).replace(/\D/g, '')
+            : await numeroDeSesionAnterior();
+        if (!telefonoParaCodigo || telefonoParaCodigo.length < 10) {
+            logger.error('❌ No se pudo saber el número. Indícalo con código de país: npm run setup -- --codigo=5939XXXXXXXX');
+            process.exit(1);
+        }
+        logger.info(`🔑 Se pedirá un código de vinculación para el número ${ocultarTelefono(telefonoParaCodigo)}.`);
     }
 
     // ── Limpiar sesión anterior ANTES de conectar ────────────────────
@@ -92,7 +140,7 @@ async function setup() {
     let exitCode = 0;
     try {
         logger.info('🔗 Iniciando conexión con WhatsApp...\n');
-        sock = await connectToWhatsApp({ permitirQr: true });
+        sock = await connectToWhatsApp({ permitirQr: true, telefonoParaCodigo });
 
         logger.info('⏳ Esperando sincronización de credenciales (máximo 45 segundos)...');
         await esperarSincronizacion(sock);
