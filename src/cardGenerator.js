@@ -37,15 +37,6 @@ function selectTemplate() {
 }
 
 /**
- * Genera una tarjeta de cumpleaños superponiendo un SVG dinámico sobre una imagen base.
- * Elige aleatoriamente entre plantilla_1.jpg, plantilla_2.jpg, plantilla_3.jpg (si existen).
- *
- * @param {string} name - Nombre completo de la persona (ej: "Blanca Quinapallo")
- * @param {number} age  - Edad que cumple
- * @param {string} type - Rol: Estudiante, Profesor, Representante
- * @returns {Promise<Buffer>} Buffer de la imagen generada (JPEG)
- */
-/**
  * El nombre viene de la hoja y se inserta dentro de un SVG: un "&" o un "<"
  * sin escapar rompería la imagen y esa persona se quedaría sin tarjeta.
  */
@@ -68,7 +59,42 @@ export function tamanoParaNombre(texto, { maximo = 80, minimo = 30, anchoUtil = 
     return Math.max(minimo, Math.min(maximo, cabe));
 }
 
-export async function generateCard(name, age, type) {
+/**
+ * El logo del negocio sobre una placa blanca, arriba al centro: así se lee
+ * sobre cualquier plantilla y las plantillas no llevan el logo de nadie.
+ * @param {{png: Buffer, ancho: number, alto: number}} logo  De logoSinFondo().
+ */
+async function placaConLogo(logo, ladoTarjeta) {
+    const RELLENO = 26;
+    const SOMBRA = 24; // margen para que la sombra no se corte
+    const escala = Math.min(420 / logo.ancho, 150 / logo.alto);
+    const ancho = Math.max(1, Math.round(logo.ancho * escala));
+    const alto = Math.max(1, Math.round(logo.alto * escala));
+    const placa = { ancho: ancho + 2 * RELLENO, alto: alto + 2 * RELLENO };
+    const izquierda = Math.round((ladoTarjeta - placa.ancho) / 2);
+    const arriba = 64;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${placa.ancho + 2 * SOMBRA}" height="${placa.alto + 2 * SOMBRA}">
+        <rect x="${SOMBRA}" y="${SOMBRA}" width="${placa.ancho}" height="${placa.alto}" rx="28" fill="#FFFFFF"
+              filter="drop-shadow(0px 8px 10px rgba(0,0,0,0.35))"/>
+    </svg>`;
+    return [
+        { input: Buffer.from(svg), left: izquierda - SOMBRA, top: arriba - SOMBRA },
+        { input: await sharp(logo.png).resize(ancho, alto).png().toBuffer(), left: izquierda + RELLENO, top: arriba + RELLENO }
+    ];
+}
+
+/**
+ * Genera una tarjeta de cumpleaños superponiendo un SVG dinámico sobre una imagen base.
+ * Elige aleatoriamente entre plantilla_1.jpg, plantilla_2.jpg, plantilla_3.jpg (si existen).
+ *
+ * @param {string} name - Nombre completo de la persona (ej: "María Ejemplo")
+ * @param {number} age  - Edad que cumple
+ * @param {string} type - Rol: Estudiante, Profesor, Representante
+ * @param {object} [opciones]
+ * @param {object} [opciones.logo] - Logo del negocio (de logoSinFondo()); sin él, la tarjeta va sin logo.
+ * @returns {Promise<Buffer>} Buffer de la imagen generada (JPEG)
+ */
+export async function generateCard(name, age, type, { logo = null } = {}) {
     const { templatePath, templateName } = selectTemplate();
 
     // Verificar acceso al archivo seleccionado
@@ -80,11 +106,14 @@ export async function generateCard(name, age, type) {
 
     // SVG dinámico superpuesto sobre la imagen base.
     // Ajusta las coordenadas x/y y el font-size según el diseño de tus plantillas.
+    // La letra se nombra con una lista: con solo "sans-serif", en Windows salía
+    // una letra de máquina de escribir. En GitHub (Ubuntu) sale DejaVu Sans.
+    const letra = `'DejaVu Sans', Arial, Helvetica, sans-serif`;
     const svgOverlay = `
         <svg width="${width}" height="${height}">
             <style>
-                .title    { fill: #ffffff; font-size: 80px; font-weight: bold; font-family: sans-serif; }
-                .subtitle { fill: #fada5e; font-size: 50px; font-weight: bold; font-family: sans-serif; }
+                .title    { fill: #ffffff; font-size: 80px; font-weight: bold; font-family: ${letra}; }
+                .subtitle { fill: #fada5e; font-size: 50px; font-weight: bold; font-family: ${letra}; }
             </style>
             <!-- Línea 1: ¡Feliz Cumpleaños, -->
             <text x="540" y="500" text-anchor="middle" class="title"
@@ -98,13 +127,12 @@ export async function generateCard(name, age, type) {
         </svg>
     `;
 
+    const capas = logo?.png ? await placaConLogo(logo, width) : [];
+    capas.push({ input: Buffer.from(svgOverlay), top: 0, left: 0 });
+
     const imageBuffer = await sharp(templatePath)
         .resize(width, height, { fit: 'cover' })  // asegura dimensiones correctas
-        .composite([{
-            input: Buffer.from(svgOverlay),
-            top: 0,
-            left: 0,
-        }])
+        .composite(capas)
         .jpeg({ quality: 90 })
         .toBuffer();
 

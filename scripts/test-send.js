@@ -13,7 +13,8 @@ import 'dotenv/config';
 import { connectToWhatsApp, disconnectWhatsApp, sendBirthdayMessage } from '../src/whatsappSender.js';
 import { encryptAuthState } from '../src/authManager.js';
 import { guardarEstado } from '../src/estadoSesion.js';
-import { generateCard } from '../src/cardGenerator.js';
+import { crearTarjeta } from '../src/tarjetas/index.js';
+import { enEcuador } from '../src/horaEcuador.js';
 import { ocultarTelefono, limpiarParaLog } from '../src/privacidad.js';
 import pino from 'pino';
 
@@ -45,7 +46,10 @@ try {
         throw new Error('No se pudo averiguar el número de la cuenta vinculada. Indica uno: npm run test:send -- 5939XXXXXXXX');
     }
 
-    const tarjeta = await generateCard('Prueba del Bot', 1, 'Default');
+    const tarjeta = await crearTarjeta(
+        { nombre: 'Prueba del Bot', edad: 1, rol: 'Default', fecha: enEcuador(), diseno: 'confeti' },
+        logger
+    );
     logger.info(`✉️  Enviando tarjeta de prueba a ${argumento ? ocultarTelefono(telefono) : `tu propio número (${ocultarTelefono(telefono)})`}...`);
     await sendBirthdayMessage(sock, telefono, tarjeta, '🎂 Mensaje de prueba del Birthday Bot. Si lo ves, la sesión funciona.');
     logger.info('✅ Enviado. Revisa que haya llegado al teléfono.');

@@ -14,7 +14,7 @@ const errorHttp = (status) => Object.assign(new Error(`Google API error - [${sta
  * `fallos` indica qué operaciones fallan: { marcar: errorDeRed } falla siempre;
  * { marcar: [errorDeRed] } falla solo la primera vez.
  */
-function preparar({ campos = {}, fallos = {} } = {}) {
+function preparar({ campos = {}, fallos = {}, crearCupon } = {}) {
     const celdas = { Fecha_Ultimo_Envio: MARCA_VIEJA };
     const rowRef = { get: (columna) => celdas[columna], set: (columna, valor) => { celdas[columna] = valor; } };
     const person = {
@@ -39,10 +39,14 @@ function preparar({ campos = {}, fallos = {} } = {}) {
         throw fallo();
     };
 
+    const tarjetas = [];
+
     const deps = {
         esperaBaseMs: 1,
-        generarTarjeta: async (nombre, edad, rol) => {
+        crearCupon,
+        generarTarjeta: async (nombre, edad, rol, extra) => {
             pasos.push('tarjeta'); quizaFallar('tarjeta');
+            tarjetas.push(extra);
             return Buffer.from(`tarjeta:${nombre}:${edad}:${rol}`);
         },
         marcar: async (ref) => {
@@ -63,8 +67,13 @@ function preparar({ campos = {}, fallos = {} } = {}) {
         },
         logger: { info: (m) => logs.push(m), warn: (m) => logs.push(m), error: (m) => logs.push(m) }
     };
-    return { person, deps, pasos, enviados, historial, logs, celdas };
+    return { person, deps, pasos, enviados, historial, logs, celdas, tarjetas };
 }
+
+const CUPON = {
+    texto: 'Una clase gratis', codigo: 'DEMO-7K3M9Q', dias: 30,
+    vence: { anio: 2026, mes: 11, dia: 24 }, venceCorto: '24 nov 2026', venceLargo: '24 de noviembre de 2026'
+};
 
 const config = {
     nombre_escuela: 'Academia Demo',
@@ -86,8 +95,47 @@ test('envío normal: tarjeta → reserva → envío → registro', async () => {
     }]);
     assert.deepEqual(t.historial, [{
         Nombre_Completo: 'María Ejemplo', Telefono_Destino: '593991234567', Tipo_Contacto: 'Estudiante',
-        Edad_Cumplida: 20, Rango_Edad: '18 a 25', Estado: 'EXITO', Mensaje_Error: ''
+        Edad_Cumplida: 20, Rango_Edad: '18 a 25', Estado: 'EXITO', Mensaje_Error: '', Cupon: ''
     }]);
+    assert.deepEqual(t.tarjetas, [{ nombreCorto: 'María', cupon: null }]);
+});
+
+test('con cupón: el regalo va en el mensaje y en la tarjeta, y el código queda en Historial_Envios', async () => {
+    let pedido;
+    const t = preparar({ crearCupon: (persona, telefono) => { pedido = { persona, telefono }; return CUPON; } });
+    const resultado = await saludar(t.person, config, t.deps);
+
+    assert.deepEqual(resultado, { estado: 'enviado', anotado: true });
+    assert.equal(pedido.telefono, '593991234567', 'el cupón se calcula con el número de destino');
+    assert.equal(
+        t.enviados[0].texto,
+        '¡Feliz cumpleaños María! Ya son 20 en Academia Demo.\n\n' +
+        '🎁 *Tu regalo de cumpleaños:* Una clase gratis\nCódigo: *DEMO-7K3M9Q* · válido hasta el 24 de noviembre de 2026.'
+    );
+    assert.deepEqual(t.tarjetas, [{ nombreCorto: 'María', cupon: CUPON }]);
+    assert.equal(t.historial[0].Cupon, 'DEMO-7K3M9Q');
+    assert.ok(!t.logs.join('\n').includes('DEMO-7K3M9Q'), 'el código no sale en los logs públicos');
+});
+
+test('si no se puede crear el cupón, el saludo sale igual, sin cupón', async () => {
+    const t = preparar({ crearCupon: () => { throw new Error('Falta la clave'); } });
+    const resultado = await saludar(t.person, config, t.deps);
+
+    assert.deepEqual(resultado, { estado: 'enviado', anotado: true });
+    assert.equal(t.enviados[0].texto, '¡Feliz cumpleaños María! Ya son 20 en Academia Demo.');
+    assert.equal(t.historial[0].Cupon, '');
+    assert.ok(t.logs.some((linea) => /sin cupón/.test(linea)));
+});
+
+test('la plantilla puede colocar el cupón donde quiera; si no lo nombra, se añade al final', () => {
+    const persona = { Nombre: 'María', Apellido: 'Ejemplo', Edad_Actual: 20, Rol: 'Estudiante' };
+    const conMarcas = { mensaje_estudiante: 'Hola {{Nombre}}: te regalamos {{Regalo}} con el código {{Cupón}} hasta el {{Vence}}.' };
+    assert.equal(
+        redactarMensaje(persona, conMarcas, CUPON),
+        'Hola María: te regalamos Una clase gratis con el código DEMO-7K3M9Q hasta el 24 de noviembre de 2026.'
+    );
+    assert.match(redactarMensaje(persona, config, CUPON), /Ya son 20 en Academia Demo\.\n\n🎁 \*Tu regalo/);
+    assert.equal(redactarMensaje(persona, config, null), '¡Feliz cumpleaños María! Ya son 20 en Academia Demo.');
 });
 
 test('si no se puede reservar el turno en la hoja, NO se envía', async () => {

@@ -5,8 +5,9 @@ import { connectToWhatsApp, disconnectWhatsApp, sendBirthdayMessage } from './wh
 import { readContacts } from './sheetReader.js';
 import { writeLog, markAsSent, unmarkAsSent } from './sheetWriter.js';
 import { getConfig } from './configReader.js';
-import { generateCard } from './cardGenerator.js';
-import { saludar, telefonoDestino } from './saludo.js';
+import { crearTarjeta, disenoPara, marcaDesdeConfig, semillaDe, logoQueToca } from './tarjetas/index.js';
+import { cuponPara, textoDelCupon } from './cupon.js';
+import { saludar, telefonoDestino, nombreCompletoDe } from './saludo.js';
 import { conReintentos, ErrorDefinitivo } from './reintentos.js';
 import { ahora, enEcuador, fijarReloj, instanteDesdeEcuador } from './horaEcuador.js';
 import { etiquetaContacto, ocultarTelefono, limpiarParaLog } from './privacidad.js';
@@ -207,8 +208,18 @@ async function startBot() {
             resumen.sesion = `sin comprobar (simulacro); última verificación: ${haceCuanto}`;
             if (aEnviar.length > 0) {
                 logger.info(`🧪 SIMULACRO: se conectaría a WhatsApp y enviaría ${aEnviar.length} saludo(s):`);
+                const { aviso: avisoDelLogo } = logoQueToca(config);
+                if (avisoDelLogo) logger.warn(avisoDelLogo);
                 for (const person of aEnviar) {
-                    logger.info(`   • ${etiquetaContacto(person)} → ${ocultarTelefono(telefonoDestino(person))} (plantilla: mensaje_${String(person.Rol).toLowerCase()})`);
+                    const conCupon = Boolean(textoDelCupon(config, person.Rol));
+                    const diseno = disenoPara({
+                        rol: person.Rol, edad: person.Edad_Actual, cupon: conCupon, config,
+                        semilla: semillaDe(nombreCompletoDe(person), hoy)
+                    }, logger);
+                    logger.info(
+                        `   • ${etiquetaContacto(person)} → ${ocultarTelefono(telefonoDestino(person))} ` +
+                        `(plantilla: mensaje_${String(person.Rol).toLowerCase()}, tarjeta: ${diseno}${conCupon ? ', con cupón' : ''})`
+                    );
                 }
             } else {
                 logger.info(`🧪 SIMULACRO: se conectaría a WhatsApp solo para comprobar la sesión (${motivoVerificar}).`);
@@ -247,12 +258,25 @@ async function startBot() {
             const minSeg = Number(config['delay_min_seg']) > 0 ? Number(config['delay_min_seg']) : 3;
             const maxSeg = Math.max(minSeg, Number(config['delay_max_seg']) > 0 ? Number(config['delay_max_seg']) : 7);
 
+            // Tarjetas con la marca del negocio y, si la hoja lo pide, un cupón de regalo
+            // con código único (src/tarjetas, src/cupon.js).
+            const marca = marcaDesdeConfig(config);
             const dependencias = {
                 enviar: (telefono, tarjeta, texto) => sendBirthdayMessage(sock, telefono, tarjeta, texto),
                 marcar: markAsSent,
                 desmarcar: unmarkAsSent,
                 registrar: writeLog,
-                generarTarjeta: generateCard,
+                generarTarjeta: (nombre, edad, rol, extra = {}) =>
+                    crearTarjeta({ nombre, edad, rol, ...extra, config, fecha: enEcuador() }, logger),
+                crearCupon: (person, telefono) => cuponPara({
+                    config,
+                    rol: person.Rol,
+                    nombreCompleto: nombreCompletoDe(person),
+                    telefono,
+                    hoy: enEcuador(),
+                    secreto: process.env.CUPON_SECRETO || process.env.AUTH_ENCRYPTION_KEY,
+                    prefijo: marca.corto
+                }),
                 logger
             };
             const enDuda = [];

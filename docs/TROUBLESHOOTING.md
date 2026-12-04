@@ -74,8 +74,18 @@ El bot reintenta varias veces antes de rendirse. Si aun así falla, revisa:
 
 ## 11. Tarjetas mal generadas
 
+- **Síntoma**: en el log aparece `No se pudo dibujar el diseño "..." ... Se usa la tarjeta clásica`.
+  - El saludo salió igual, con la tarjeta clásica. Revisa que existan `assets/fuentes/` y `assets/marca/` (no deben estar en `.gitignore`) y prueba con `npm run test:card`.
+- **Síntoma**: `Falta el logo del negocio (assets/marca/logo.png). Va el logo de ejemplo "Tu logo aquí"`.
+  - Todavía no se puso el logo del negocio. Cópialo a `assets/marca/logo.png` y súbelo al repositorio. Si el negocio no quiere logo, escribe `marca_logo` = `ninguno` en la hoja: la tarjeta lleva su nombre.
+- **Síntoma**: `No encuentro el logo "..." en assets/marca/`.
+  - El valor de `marca_logo` en la hoja no coincide con un archivo de `assets/marca/` (revisa mayúsculas y la extensión). Mientras tanto sale el logo de ejemplo.
+- **Síntoma**: `tarjeta_diseno "..." no existe`.
+  - Valores válidos: `auto`, `confeti`, `editorial`, `pase`, `variado`, `clasica`. Mientras tanto se usa `auto`.
 - **Síntoma**: `No se encontró ninguna plantilla en assets/`.
-- **Solución**: debe existir al menos `assets/plantilla_1.jpg`, `plantilla_2.jpg`, `plantilla_3.jpg` o `plantilla.jpg`, y no estar en `.gitignore`.
+  - Solo afecta a las tarjetas clásicas: debe existir al menos `assets/plantilla_1.jpg`, `plantilla_2.jpg`, `plantilla_3.jpg` o `plantilla.jpg`.
+- **Síntoma**: `No se pudo crear el cupón ... el saludo sale sin cupón`.
+  - Falta la clave secreta (`AUTH_ENCRYPTION_KEY` en GitHub Secrets). El saludo se envió, sin cupón.
 
 ## 12. Baneo de la cuenta de WhatsApp
 

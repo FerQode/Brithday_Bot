@@ -7,6 +7,7 @@
 
 import { conReintentos, esDefinitivo } from './reintentos.js';
 import { etiquetaContacto, ocultarTelefono, limpiarParaLog } from './privacidad.js';
+import { lineaDelCupon } from './cupon.js';
 
 export function nombreCompletoDe(person) {
     return [person.Nombre, person.Apellido]
@@ -15,26 +16,41 @@ export function nombreCompletoDe(person) {
         .join(' ');
 }
 
+/** Cómo se le llama en la tarjeta: el primer nombre ("María José" → "María"). */
+export function primerNombreDe(person) {
+    return String(person.Nombre ?? '').trim().split(/\s+/)[0] ?? '';
+}
+
 /** Menores de 18 → celular del representante. Adultos → su propio celular. */
 export function telefonoDestino(person) {
     return person.Edad_Actual < 18 ? person.Celular_Representante : person.Celular_Estudiante;
 }
 
+const MARCA_CUPON = /\{\{Cup[oó]n\}\}/g;
+
 /**
  * Texto del mensaje: plantilla según el Rol (clave mensaje_<rol> de la hoja
  * Configuracion), con mensaje_default como respaldo.
+ *
+ * Con cupón, la plantilla puede colocarlo donde quiera con {{Regalo}}, {{Cupon}}
+ * y {{Vence}}. Si no lo menciona, se añade al final.
  */
-export function redactarMensaje(person, config) {
+export function redactarMensaje(person, config, cupon = null) {
     const clave = `mensaje_${String(person.Rol ?? '').toLowerCase()}`;
-    const plantilla = config[clave] || config['mensaje_default'] || '¡Feliz cumpleaños {{Nombre}}!';
+    const plantilla = String(config[clave] || config['mensaje_default'] || '¡Feliz cumpleaños {{Nombre}}!');
     const escuela = config['nombre_escuela'] || 'la institución';
     // Se reemplaza con funciones para que un "$" en un nombre no se interprete como patrón.
-    return String(plantilla)
+    const texto = plantilla
         .replace(/\{\{Nombre\}\}/g, () => String(person.Nombre ?? '').trim())
         .replace(/\{\{NombreCompleto\}\}/g, () => nombreCompletoDe(person))
         .replace(/\{\{Edad\}\}/g, () => String(person.Edad_Actual))
         .replace(/\{\{escuela\}\}/g, () => escuela)   // doble llave
-        .replace(/\{escuela\}/g, () => escuela);       // llave simple
+        .replace(/\{escuela\}/g, () => escuela)        // llave simple
+        .replace(/\{\{Regalo\}\}/g, () => cupon?.texto ?? '')
+        .replace(MARCA_CUPON, () => cupon?.codigo ?? '')
+        .replace(/\{\{Vence\}\}/g, () => cupon?.venceLargo ?? '');
+    const mencionaCupon = new RegExp(MARCA_CUPON.source).test(plantilla);
+    return cupon && !mencionaCupon ? `${texto}\n\n${lineaDelCupon(cupon)}` : texto;
 }
 
 /**
@@ -56,7 +72,9 @@ export function redactarMensaje(person, config) {
  * @param {(rowRef: object) => Promise<any>} deps.marcar
  * @param {(rowRef: object, valorAnterior: string) => Promise<any>} deps.desmarcar
  * @param {(fila: object) => Promise<any>} deps.registrar  Añade una fila a Historial_Envios.
- * @param {(nombre: string, edad: number, rol: string) => Promise<Buffer>} deps.generarTarjeta
+ * @param {(nombre: string, edad: number, rol: string, extra: {nombreCorto: string, cupon: object|null}) => Promise<Buffer>} deps.generarTarjeta
+ * @param {(person: object, telefono: string) => object|null} [deps.crearCupon]
+ *        El cupón de regalo de esa persona (src/cupon.js), o null si no hay.
  * @param {object} deps.logger
  * @param {number} [deps.esperaBaseMs=3000]  Espera entre reintentos de la hoja.
  *
@@ -67,7 +85,7 @@ export function redactarMensaje(person, config) {
  *            marcada como enviada. Hay que revisarla a mano.
  */
 export async function saludar(person, config, deps) {
-    const { enviar, marcar, desmarcar, registrar, generarTarjeta, logger, esperaBaseMs = 3000 } = deps;
+    const { enviar, marcar, desmarcar, registrar, generarTarjeta, crearCupon, logger, esperaBaseMs = 3000 } = deps;
     const reintentar = (fn, etiquetaOperacion, intentos = 3) =>
         conReintentos(fn, { intentos, esperaBaseMs, etiqueta: etiquetaOperacion, logger });
 
@@ -77,6 +95,7 @@ export async function saludar(person, config, deps) {
     let filaTocada = false;   // ¿se intentó escribir la reserva en la hoja?
     let reservado = false;    // ¿la reserva quedó escrita con seguridad?
     let valorAnterior = '';
+    let cupon = null;
 
     try {
         // a. Destino: edad y categoría ya vienen calculadas en la hoja.
@@ -85,9 +104,21 @@ export async function saludar(person, config, deps) {
             throw new Error('El número de teléfono está vacío o no es válido.');
         }
 
-        // b. Mensaje y tarjeta (con nombre COMPLETO), antes de tocar la hoja.
-        const texto = redactarMensaje(person, config);
-        const tarjeta = await generarTarjeta(nombreCompleto, person.Edad_Actual, person.Rol);
+        // b. Cupón (si el negocio regala algo), mensaje y tarjeta (con nombre
+        //    COMPLETO), antes de tocar la hoja. Un problema con el cupón no
+        //    deja a nadie sin saludo: sale sin cupón.
+        if (crearCupon) {
+            try {
+                cupon = crearCupon(person, telefono) ?? null;
+            } catch (errCupon) {
+                logger.warn(`⚠️  No se pudo crear el cupón de ${etiqueta}; el saludo sale sin cupón. (${limpiarParaLog(errCupon.message)})`);
+            }
+        }
+        const texto = redactarMensaje(person, config, cupon);
+        const tarjeta = await generarTarjeta(nombreCompleto, person.Edad_Actual, person.Rol, {
+            nombreCorto: primerNombreDe(person),
+            cupon
+        });
 
         // c. Reservar el turno.
         valorAnterior = person.rowRef.get('Fecha_Ultimo_Envio') || '';
@@ -98,7 +129,7 @@ export async function saludar(person, config, deps) {
         // d. Enviar imagen + texto por WhatsApp.
         logger.info(`✉️  Enviando a ${etiqueta} → ${ocultarTelefono(telefono)}...`);
         await enviar(telefono, tarjeta, texto);
-        logger.info(`✅ Mensaje enviado a ${etiqueta}.`);
+        logger.info(`✅ Mensaje enviado a ${etiqueta}${cupon ? ', con su cupón de regalo' : ''}.`);
 
     } catch (err) {
         logger.error(`❌ Error con ${etiqueta}: ${limpiarParaLog(err.message)}`);
@@ -148,7 +179,8 @@ export async function saludar(person, config, deps) {
             Edad_Cumplida:    person.Edad_Actual,
             Rango_Edad:       person.Categoria_Edad,
             Estado:           'EXITO',
-            Mensaje_Error:    ''
+            Mensaje_Error:    '',
+            Cupon:            cupon?.codigo ?? ''
         }), 'Escribir en Historial_Envios');
     } catch (errRegistro) {
         logger.error(

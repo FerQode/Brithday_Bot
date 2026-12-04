@@ -63,17 +63,27 @@ Luego edítalo con tus valores reales. Ver `.env.example` para ver qué va en ca
 
 ---
 
-## Paso 4: Imágenes de plantilla
+## Paso 4: Tarjetas (logo, diseño y cupón)
 
-Coloca tus diseños en:
+Las tarjetas se dibujan solas con la marca del negocio. Solo hace falta el logo:
 
 ```
-assets/plantilla_1.jpg
-assets/plantilla_2.jpg
-assets/plantilla_3.jpg
+assets/marca/logo.png
 ```
 
-El bot elige una al azar entre las que existan (también acepta `assets/plantilla.jpg`). Tamaño recomendado: **1080 × 1080 px** (formato cuadrado, ideal para WhatsApp).
+Un PNG con fondo blanco o transparente; el blanco se vuelve transparente solo. Mientras no esté, las tarjetas llevan el logo de ejemplo «Tu logo aquí» (`assets/marca/tu-logo-aqui.png`) y el simulacro lo avisa: **ponlo antes de que el bot salude a clientes reales**. El diseño, la frase, los colores y el cupón de regalo se eligen en la hoja `Configuracion` (todo opcional, ver [GOOGLE_SHEETS_TEMPLATE.md](GOOGLE_SHEETS_TEMPLATE.md#tarjetas-y-marca-opcional)).
+
+> Usa solo el logo del negocio que contrata el servicio, con su permiso. El repositorio no trae logos de terceros.
+
+Para ver cómo quedan, sin enviar nada:
+
+```bash
+npm run test:card
+```
+
+Las imágenes salen en `output_tests/<fecha_hora>/`.
+
+**Tarjetas clásicas** (opcional): pon `tarjeta_diseno` = `clasica` en la hoja. Vienen tres fondos propios (globos, serpentinas y luces, dibujados con `scripts/crear-plantillas.js`); el bot elige uno al azar, escribe el saludo en el centro y pone el logo arriba sobre una placa blanca. Si prefieres tus propias imágenes, reemplaza `assets/plantilla_1.jpg`, `plantilla_2.jpg`, `plantilla_3.jpg` (1080 × 1080 px, oscuras en el centro para que se lea el texto blanco y sin nada arriba al centro, donde va el logo). También se usan como respaldo si un diseño nuevo fallara.
 
 ---
 
@@ -127,7 +137,7 @@ npm run test:send
 - `src/` — Todo el código fuente
 - `scripts/` — Scripts de utilidad
 - `test/` — Pruebas automáticas
-- `assets/plantilla_*.jpg` — Imágenes de plantilla
+- `assets/` — Logo (`marca/`), fuentes de las tarjetas (`fuentes/`) y plantillas clásicas
 - `.github/workflows/birthday-bot.yml` — Workflow de automatización
 - `package.json` y `package-lock.json`
 - `docs/` — Documentación

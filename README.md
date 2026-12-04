@@ -1,11 +1,17 @@
 # 🎉 Birthday Bot (WhatsApp Automatizado)
 
-Sistema automatizado de envío de tarjetas de cumpleaños por WhatsApp, diseñado como un micro-SaaS replicable y de bajo costo (Serverless).
+Sistema automatizado de envío de tarjetas de cumpleaños por WhatsApp, con la marca del negocio y un cupón de regalo opcional, diseñado como un micro-SaaS replicable y de bajo costo (Serverless).
+
+| Confeti | Editorial | Pase de cumpleaños |
+|---|---|---|
+| ![Tarjeta confeti con cupón](docs/img/tarjeta-confeti.jpg) | ![Tarjeta editorial](docs/img/tarjeta-editorial.jpg) | ![Tarjeta pase de cumpleaños con cupón](docs/img/tarjeta-pase.jpg) |
+
+<sub>Ejemplos con nombres ficticios y el logo de ejemplo «Tu logo aquí», que se cambia por el del negocio que contrate el servicio.</sub>
 
 ## Stack Tecnológico
 - **Core**: Node.js 22, ES Modules
 - **WhatsApp**: `@whiskeysockets/baileys` 7 (conexión directa por WebSocket)
-- **Generación de Imágenes**: `sharp` (superposición de SVG dinámico sobre JPG base)
+- **Generación de Imágenes**: `satori` (cada diseño se describe con cajas y estilos, como una página web) + `@resvg/resvg-js` (lo convierte en imagen) + `sharp` (JPEG). Las fuentes van dentro del repositorio, así que la tarjeta sale igual en tu PC y en GitHub.
 - **Base de Datos**: Google Sheets API v4 (`google-spreadsheet` + JWT auth)
 - **Infraestructura**: GitHub Actions (cron serverless)
 - **Dashboard**: Google Looker Studio
@@ -19,6 +25,16 @@ Sistema automatizado de envío de tarjetas de cumpleaños por WhatsApp, diseñad
 - **Si algo falla, se entera alguien.** La ejecución termina en rojo y se abre un *issue* en el repositorio, asignado al dueño, con la causa y los pasos para arreglarlo. Cuando el bot se recupera, el issue se cierra solo. También detecta los cumpleaños de ayer que se quedaron sin saludo.
 - **Los logs no muestran datos personales** (el repositorio es público): solo el `ID_Interno`, las iniciales y los 3 últimos dígitos del teléfono.
 
+## 🎨 Tarjetas y cupones
+
+- **Tres diseños propios**, no plantillas recoloreadas: *Confeti* (festivo), *Editorial* (sobrio) y *Pase de cumpleaños* (de 24 a 25 años, con puerta, asiento y código). Por defecto el bot elige según la persona: con cupón, el pase; sin cupón, confeti a los menores de 30 y editorial al resto. También se puede fijar un diseño para todos o por rol, o seguir con las plantillas clásicas.
+- **Con la marca del negocio**: logo (`assets/marca/logo.png`), nombre y colores, todo desde la hoja `Configuracion`. Cambiar de cliente no exige tocar código. Mientras el negocio no ponga su logo, las tarjetas llevan uno de ejemplo («Tu logo aquí») que marca dónde irá.
+- **Cupón de regalo con código único** (opcional): el dueño escribe qué regala (`cupon_texto`) y cada cumpleañero recibe un código como `DEMO-7K3M9Q` en la tarjeta y en el mensaje. El código queda anotado en `Historial_Envios` para comprobarlo cuando lo presenten, y no se puede adivinar porque se calcula con la clave secreta del bot.
+- **Nombres sin sorpresas**: se ajusta el tamaño de la letra a nombres largos, se arreglan los escritos todo en mayúsculas y se quitan los emojis y los `*` de negrita de WhatsApp que la tarjeta no puede mostrar.
+- **Nunca sin tarjeta**: si un diseño fallara por algo inesperado, sale la tarjeta clásica (tres fondos propios, dibujados con código: globos, serpentinas y luces, con el logo del negocio arriba).
+
+Todas las opciones están en [docs/GOOGLE_SHEETS_TEMPLATE.md](docs/GOOGLE_SHEETS_TEMPLATE.md#tarjetas-y-marca-opcional). Para verlas antes de que salgan: `npm run test:card`.
+
 ## 🚀 Setup Rápido
 
 1. Clona el repositorio.
@@ -27,7 +43,7 @@ Sistema automatizado de envío de tarjetas de cumpleaños por WhatsApp, diseñad
    npm install
    ```
 3. Crea un archivo `.env` en la raíz a partir de `.env.example` (ver `docs/SETUP.md`).
-4. Añade tus plantillas en `assets/plantilla_1.jpg`, `plantilla_2.jpg`, `plantilla_3.jpg` (1080×1080). El bot elige una al azar.
+4. Pon el logo del negocio en `assets/marca/logo.png` (si falta, sale el de ejemplo «Tu logo aquí») y, si quieres, elige diseño, colores y cupón en la hoja `Configuracion`. Revisa el resultado con `npm run test:card`.
 5. Prueba la conexión a Google Sheets:
    ```bash
    npm run test:sheet
@@ -49,8 +65,9 @@ Sistema automatizado de envío de tarjetas de cumpleaños por WhatsApp, diseñad
 | `npm run simulacro -- --fecha=2027-04-28` | Lo mismo, fingiendo que hoy es otra fecha. Admite hora: `"--fecha=2027-04-28 06:30"`. |
 | `npm run test:send` | Envía una tarjeta de prueba a tu propio WhatsApp (o a otro número: `npm run test:send -- 593991234567`). Úsalo tras `npm run setup`, antes de subir `auth_info/`. |
 | `npm run test:sheet` | Comprueba el acceso a Google Sheets. |
-| `npm run test:card` | Genera tarjetas de ejemplo en `output_tests/`. |
+| `npm run test:card` | Genera en `output_tests/` los tres diseños (con y sin cupón) y la clásica con la marca de tu hoja, y la tarjeta real de quien cumpla hoy. No envía nada. Sin leer la hoja: `npm run test:card -- --sin-hoja`. |
 | `npm test` | Pruebas automáticas (no usan la red). |
+| `node scripts/crear-plantillas.js` | Vuelve a dibujar los fondos de la tarjeta clásica y el logo de ejemplo. Solo hace falta si se cambian esos dibujos. |
 | `npm start` | Ejecución real. Es lo que corre GitHub Actions; en tu PC usa mejor el simulacro. |
 
 ## 📚 Documentación
@@ -60,3 +77,7 @@ Sistema automatizado de envío de tarjetas de cumpleaños por WhatsApp, diseñad
 - [Configuración del Dashboard Looker Studio](docs/DASHBOARD.md)
 - [Solución de Problemas](docs/TROUBLESHOOTING.md)
 - [Roadmap de Mejoras](docs/ROADMAP.md)
+
+## Créditos
+
+Las tarjetas usan las fuentes Poppins, Fraunces, Dancing Script y Space Mono, con licencia [SIL Open Font License](assets/fuentes/) (los textos de la licencia están en `assets/fuentes/OFL-*.txt`).

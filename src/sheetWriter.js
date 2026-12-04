@@ -29,6 +29,12 @@ export async function writeLog(logData) {
         throw new ErrorDefinitivo('La hoja "Historial_Envios" no existe.');
     }
 
+    // El código del cupón tiene que quedar anotado para poder comprobarlo
+    // cuando lo presenten: si la hoja aún no tiene la columna, se añade.
+    if (logData.Cupon) {
+        await asegurarColumna(sheet, 'Cupon');
+    }
+
     await sheet.addRow({
         // Fecha/hora legible en hora de Ecuador para la columna Fecha_Envio
         Fecha_Envio:      fechaLegibleEcuador(),
@@ -38,8 +44,23 @@ export async function writeLog(logData) {
         Edad_Cumplida:    logData.Edad_Cumplida,
         Rango_Edad:       logData.Rango_Edad,
         Estado:           logData.Estado,
-        Mensaje_Error:    logData.Mensaje_Error || ''
+        Mensaje_Error:    logData.Mensaje_Error || '',
+        Cupon:            logData.Cupon || ''
     });
+}
+
+/**
+ * Añade una columna al final de la cabecera si todavía no existe.
+ * Las filas que ya hay no se tocan.
+ */
+export async function asegurarColumna(sheet, nombre) {
+    await sheet.loadHeaderRow();
+    if (sheet.headerValues.includes(nombre)) return;
+    const cabecera = [...sheet.headerValues, nombre];
+    if (cabecera.length > sheet.columnCount) {
+        await sheet.resize({ rowCount: sheet.rowCount, columnCount: cabecera.length });
+    }
+    await sheet.setHeaderRow(cabecera);
 }
 
 /**

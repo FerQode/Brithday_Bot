@@ -1,0 +1,42 @@
+name: 🧪 Pruebas
+
+# Pasa las pruebas automáticas en el mismo sistema donde corre el bot (Ubuntu),
+# cada vez que se sube código. Así un cambio que rompa las tarjetas o el saludo
+# se ve el mismo día, y no el día de un cumpleaños.
+# Los commits que hace el propio bot (sesión, status.json) no la disparan.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'test/**'
+      - 'scripts/**'
+      - 'assets/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/pruebas.yml'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pruebas:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 📥 Checkout del repositorio
+        uses: actions/checkout@v7
+
+      - name: 🟢 Configurar Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: 📦 Instalar dependencias
+        run: npm ci
+
+      - name: 🧪 Pruebas
+        run: npm test
